@@ -69,17 +69,21 @@ tar -xpf base.txz -C /usr/jails/mysql-master
 ### Настраиваем /etc/rc.conf
 
 ```bash
+# Managed by Ansible
 hostname="freebsd-2"
 
-ifconfig_vtnet0="inet 10.115.64.177 netmask 255.255.254.0"
+ifconfig_vtnet0="up"
+
 cloned_interfaces="bridge0"
 ifconfig_bridge0="addm vtnet0 up"
+ifconfig_bridge0_alias0="inet 10.115.64.177 netmask 255.255.254.0"
 
 defaultrouter="10.115.64.1"
 
 sshd_enable="YES"
 pf_enable="YES"
 pf_rules="/etc/pf.conf"
+
 ```
 
 ### Создаём конфиги web01.conf и mysql-master.conf
@@ -518,7 +522,116 @@ SELECT * FROM test_table;
 
 # Настройка синхронизации по времени в Crone для сайта на Nginx и Apache (web01 и web02)
 
-**<< В РАБОТЕ >>**
+Фактически, два синхронизируемы сервиса находятся на одном общем хосте. Тогда наилучшим вариантом синхронизации было бы, синхронизация через общую папку на хосте. 
+Но мы рассмотрим варинт, как будто jail находятся на разных хостах, будем их синхронизировать **rsync** по **SSH** + **Cron**.
+
+На текущий момент мы имеем два сайта, публикуемых через Nginx и Apache.
+
+### На jail WEB01
+
+![](img/img12.jpg)
+
+![](img/img13.jpg)
+
+
+### На jail WEB02
+
+![](img/img14.jpg)
+
+![](img/img15.jpg)
+
+По задумке, после синхронизации по времени (каждые 2 минуты) через Crone, на WEB01 и WEB02 должны появиться и обновляться страницы с IT высказываниями.
+
+Мы не сделали на предидущих шагах конфигурацию доступа к jail по ssh с ключом. Исправим.
+
+### Изменяем способ аутентификации в web01 и web02
+
+Находим строки и изменяем в файле `/etc/ssh/sshd_config`
+
+```bash
+PermitRootLogin yes
+PubkeyAuthentication yes
+PasswordAuthentication yes
+```
+
+Перезапускаем сервис
+
+```bash
+service sshd restart
+```
+Задаем пользователю `root` пароль:
+
+```bash
+passwd
+```
+
+### Генерируем ssh ключ без пароля `ed25519` добавляем на web01 и web02
+
+```bash
+ssh-keygen -t ed25519
+```
+
+Запускаем ssh агента, добавляем приватный ключ и проверяем что ключ добавился
+
+```bash
+eval "$(ssh-agent -s)"
+ssh-add ~/.ssh/id_ed25519
+ssh-add -l
+```
+
+Копируем публичный ключ в jail
+
+```bash
+ssh-copy-id root@10.115.64.178
+ssh-copy-id root@10.115.64.180
+```
+При добавлении ключа, удаленная машина запросит добавить отпечаток в known_hosts и ввод пароля пользователя `root`
+
+Все. Ключи добавлены. Теперь мы можем выполнять действия на удаленных машинах (jail) без аутентификации по логину и паролю.
+
+### rsync и добаление в crontab
+
+По умолчанию, в FreeBSD отсутствует пакет `rsync`. Установим его на хостовой системе, web01 и web02.
+
+```bash
+pkg install rsync
+jexec web01 pkg install rsync
+jexec web02 pkg install rsync
+```
+Паккеты установлдены. Настраиваем crontab
+
+```bash
+crontab -e
+```
+
+Синхронизируем папку в локальную папку в хостовой системе с папками сайтов nginx и apache в **jail** с использованием помощи **rsync+ssh**
+
+Добавляем строки
+
+```bash
+*/2 * * * * rsync -az --delete -e "ssh -i /root/.ssh/id_rsync -o StrictHostKeyChecking=no" /usr/local/www/nginx/ root@10.115.64.178:/usr/local/www/nginx-dist/
+*/2 * * * * rsync -az --delete -e "ssh -i /root/.ssh/id_rsync -o StrictHostKeyChecking=no" /usr/local/www/apache/ root@10.115.64.178:/usr/local/www/apache24/data/
+*/2 * * * * rsync -az --delete -e "ssh -i /root/.ssh/id_rsync -o StrictHostKeyChecking=no" /usr/local/www/nginx/ root@10.115.64.180:/usr/local/www/nginx-dist/
+*/2 * * * * rsync -az --delete -e "ssh -i /root/.ssh/id_rsync -o StrictHostKeyChecking=no" /usr/local/www/apache/ root@10.115.64.180:/usr/local/www/apache24/data/
+```
+
+### Результат
+
+## web01 nginx
+
+![](img/img16.jpg)
+
+## web01 apache
+
+![](img/img17.jpg)
+
+## web02 nginx
+
+![](img/img18.jpg)
+
+## web02 apache
+
+![](img/img19.jpg)
 
 
 # BONUS
